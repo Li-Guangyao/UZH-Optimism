@@ -1,139 +1,186 @@
+#!/usr/bin/env node
+import fs from "node:fs";
 
-// finalize.mjs
-import { createPublicClient, createWalletClient, defineChain, http } from 'viem'
-import { privateKeyToAccount } from 'viem/accounts'
-import { getWithdrawals } from 'viem/op-stack'
+import { createPublicClient, createWalletClient, http } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
+import { mainnet, optimism } from "viem/chains";
+import { publicActionsL1, publicActionsL2, walletActionsL1, getWithdrawals } from "viem/op-stack";
 
-// Minimal OptimismPortal ABI: read finalizedWithdrawals + finalizeWithdrawalTransaction
-const OptimismPortalAbi = [
-    {
-        type: 'function',
-        name: 'finalizedWithdrawals',
-        stateMutability: 'view',
-        inputs: [{ name: 'withdrawalHash', type: 'bytes32' }],
-        outputs: [{ type: 'bool' }],
-    },
-    {
-        type: 'function',
-        name: 'finalizeWithdrawalTransaction',
-        stateMutability: 'nonpayable',
-        inputs: [{
-            name: '_tx',
-            type: 'tuple',
-            components: [
-                { name: 'nonce', type: 'uint256' },
-                { name: 'sender', type: 'address' },
-                { name: 'target', type: 'address' },
-                { name: 'value', type: 'uint256' },
-                { name: 'gasLimit', type: 'uint256' },
-                { name: 'data', type: 'bytes' },
-            ],
-        },
-        // { name: '_proofSubmitter', type: 'address' }
-        ],
-        outputs: [],
-    },
-]
+const ZERO_ADDR = "0x0000000000000000000000000000000000000000";
 
-const L1_RPC_URL = "http://130.60.144.77:8549" //do not change
-const L2_RPC_URL = "http://130.60.144.77:9545" //do not change
-const PORTAL = ("0x73d2a3289621d74bb85e1d2535518ab089b95759").toLowerCase() //do not change
-// const DGF = ("0xa52e6bb6174601920e2347281939cd9988514e05").toLowerCase()
-const L2_WITHDRAW_TX = "0xc8ee4405dc1b4614bb482a37a87ff5dc854a234b2fdfb8a7bd45e7bad3802ca2" // replace 
-const L1_PRIVATE_KEY = "0x"+ "xxxxx" // replace
-
-if (!L1_RPC_URL || !L2_RPC_URL || !PORTAL || !L2_WITHDRAW_TX || !L1_PRIVATE_KEY) {
-    console.error('Missing env. Need L1_RPC_URL, L2_RPC_URL, PORTAL, L2_WITHDRAW_TX, L1_PRIVATE_KEY')
-    process.exit(1)
+function pick(...vals) {
+  for (const v of vals) if (v && String(v).trim()) return String(v).trim();
+  return "";
 }
 
-// ---- chains (your ids) ----
-const l1 = defineChain({
-    id: 8888,
-    name: 'L1-local',
-    nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+function reviveBigIntWithdrawal(w) {
+  if (!w || typeof w !== "object") return w;
+  const out = { ...w };
+  for (const k of ["nonce", "value", "gasLimit"]) {
+    if (typeof out[k] === "string" && /^[0-9]+$/.test(out[k])) out[k] = BigInt(out[k]);
+  }
+  return out;
+}
+
+function fmtLeft(secs) {
+  const s = Math.max(0, Math.floor(Number(secs) || 0));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  if (m <= 0) return `${r}s`;
+  return `${m}m${String(r).padStart(2, "0")}s`;
+}
+
+const PortalAbi = [
+  { type: "function", name: "proofMaturityDelaySeconds", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
+  { type: "function", name: "disputeGameFinalityDelaySeconds", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
+  { type: "function", name: "finalizedWithdrawals", stateMutability: "view", inputs: [{ type: "bytes32" }], outputs: [{ type: "bool" }] },
+  { type: "function", name: "provenWithdrawals", stateMutability: "view", inputs: [{ type: "bytes32" }, { type: "address" }], outputs: [{ type: "address" }, { type: "uint64" }] },
+];
+
+const GameAbi = [
+  { type: "function", name: "resolvedAt", stateMutability: "view", inputs: [], outputs: [{ type: "uint64" }] },
+];
+
+async function main() {
+  const argv = process.argv.slice(2).map((x) => String(x).trim()).filter(Boolean);
+  const waitMode = argv.includes("--wait");
+  const arg = argv.find((x) => x !== "--wait") ?? "";
+
+  if (!arg) {
+    console.error("Usage:");
+    console.error("  node scripts/bridge/finalize.mjs path/to/prove_bundle.json");
+    console.error('  export L2_TX=0x...');
+    console.error('  node scripts/bridge/finalize.mjs "$L2_TX"');
+    console.error("Optional:");
+    console.error("  --wait   (blocks until finalizable, not recommended for students)");
+    process.exit(1);
+  }
+
+  const L1_CHAIN_ID = Number(pick(process.env.L1_CHAIN_ID, "70207"));
+  const L2_CHAIN_ID = Number(pick(process.env.L2_CHAIN_ID, "7020702"));
+
+  const L1_RPC_URL = pick(process.env.L1_RPC_URL, "http://127.0.0.1:8554");
+  const L2_RPC_URL = pick(process.env.L2_RPC_URL, process.env.OP_BATCHER_L2_ETH_RPC, "http://127.0.0.1:8545");
+
+  const PORTAL = pick(process.env.OPTIMISM_PORTAL_PROXY, process.env.PORTAL_PROXY);
+  const DGF = pick(process.env.DISPUTE_GAME_FACTORY_PROXY, process.env.DGF_PROXY);
+
+  const pk = pick(process.env.PRIVATE_KEY_ADMIN, process.env.PRIVATE_KEY_L1);
+  if (!pk) throw new Error("[ERROR] missing PRIVATE_KEY_ADMIN");
+  const account = privateKeyToAccount(pk);
+
+  const l1Chain = {
+    ...mainnet,
+    id: L1_CHAIN_ID,
+    name: `custom-l1-${L1_CHAIN_ID}`,
     rpcUrls: { default: { http: [L1_RPC_URL] } },
-})
+  };
 
-const l2 = defineChain({
-    id: 70,
-    name: 'L2-local',
-    nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+  const l2Chain = {
+    ...optimism,
+    id: L2_CHAIN_ID,
+    name: `custom-l2-${L2_CHAIN_ID}`,
     rpcUrls: { default: { http: [L2_RPC_URL] } },
-})
+    contracts: {
+      ...(optimism.contracts ?? {}),
+      ...(PORTAL ? { portal: { [L1_CHAIN_ID]: { address: PORTAL } } } : {}),
+      ...(DGF ? { disputeGameFactory: { [L1_CHAIN_ID]: { address: DGF } } } : {}),
+    },
+  };
 
-// ---- clients & account ----
-const l2Public = createPublicClient({ chain: l2, transport: http() })
-const l1Public = createPublicClient({ chain: l1, transport: http() })
+  const publicL1 = createPublicClient({ chain: l1Chain, transport: http(L1_RPC_URL) }).extend(publicActionsL1());
+  const publicL2 = createPublicClient({ chain: l2Chain, transport: http(L2_RPC_URL) }).extend(publicActionsL2());
+  const walletL1 = createWalletClient({ chain: l1Chain, transport: http(L1_RPC_URL), account }).extend(walletActionsL1());
 
-const account = privateKeyToAccount(L1_PRIVATE_KEY)
-const l1Wallet = createWalletClient({ chain: l1, transport: http(), account })
+  let withdrawal;
 
-// ---- 1) Extract the withdrawal from your L2 tx ----
-console.log('Fetching L2 receipt:', L2_WITHDRAW_TX)
-const l2Receipt = await l2Public.getTransactionReceipt({ hash: L2_WITHDRAW_TX })
+  if (arg.endsWith(".json") && fs.existsSync(arg)) {
+    const bundle = JSON.parse(fs.readFileSync(arg, "utf-8"));
+    if (!bundle.withdrawal) throw new Error("[ERROR] malformed bundle: missing withdrawal");
+    withdrawal = reviveBigIntWithdrawal(bundle.withdrawal);
+  } else if (/^0x[0-9a-fA-F]{64}$/.test(arg)) {
+    const rcpt = await publicL2.getTransactionReceipt({ hash: arg });
+    const ws = getWithdrawals(rcpt);
+    if (!ws.length) throw new Error("[ERROR] no withdrawals found in that L2 tx");
+    withdrawal = ws[0];
+  } else {
+    throw new Error("[ERROR] argument is neither an existing .json file nor a 0x<64> tx hash");
+  }
 
-const withdrawals = getWithdrawals(l2Receipt)
-if (!withdrawals.length) {
-    console.error('No withdrawals found in that L2 tx. Double-check L2_WITHDRAW_TX.')
-    process.exit(1)
+  if (!PORTAL) throw new Error("[ERROR] missing OPTIMISM_PORTAL_PROXY (or PORTAL_PROXY)");
+
+  const wHash = withdrawal.withdrawalHash;
+
+  const finalized = await publicL1.readContract({ address: PORTAL, abi: PortalAbi, functionName: "finalizedWithdrawals", args: [wHash] });
+  if (finalized) {
+    console.log("STAGE=FINALIZED");
+    console.log("WHY=Withdrawal already finalized on L1.");
+    console.log(`DETAIL=WH=${wHash}`);
+    console.log("");
+    return;
+  }
+
+  const proven = await publicL1.readContract({ address: PORTAL, abi: PortalAbi, functionName: "provenWithdrawals", args: [wHash, account.address] });
+  const provenGame = proven?.[0] ?? ZERO_ADDR;
+  const provenAt = Number(proven?.[1] ?? 0);
+
+  if (provenGame === ZERO_ADDR || provenAt === 0) {
+    console.log("STAGE=NOT_PROVEN");
+    console.log("WHY=Withdrawal is not proven for this prover yet.");
+    console.log('DO=node scripts/bridge/status.mjs --watch --until=prove --interval=12 --jitter=0.5 "$L2_TX"');
+    console.log("");
+    process.exit(2);
+  }
+
+  const maturity = Number(await publicL1.readContract({ address: PORTAL, abi: PortalAbi, functionName: "proofMaturityDelaySeconds" }));
+  const finality = Number(await publicL1.readContract({ address: PORTAL, abi: PortalAbi, functionName: "disputeGameFinalityDelaySeconds" }));
+
+  const l1Head = await publicL1.getBlock({ blockTag: "latest" });
+  const now = Number(l1Head.timestamp);
+
+  const resolvedAt = Number(await publicL1.readContract({ address: provenGame, abi: GameAbi, functionName: "resolvedAt" }));
+  if (!resolvedAt) {
+    console.log("STAGE=WAIT_RESOLVE");
+    console.log("WHY=Dispute game not resolved yet. Finalize is impossible until it resolves.");
+    console.log(`DETAIL=GAME=${provenGame}`);
+    console.log(`DO=scripts/bridge/query_challenge_period.sh ${provenGame}`);
+    console.log("");
+    process.exit(2);
+  }
+
+  const earliestMaturity = provenAt + maturity;
+  const earliestFinality = resolvedAt + finality;
+  const earliest = Math.max(earliestMaturity, earliestFinality);
+
+  if (now < earliest) {
+    const wait = earliest - now;
+    console.log("STAGE=WAIT_FINALIZE");
+    console.log("WHY=Portal delays not satisfied yet.");
+    console.log(`WAIT=${wait}s`);
+    console.log(`DETAIL=remaining=${fmtLeft(wait)} readyAt=${earliest}`);
+    console.log('DO=node scripts/bridge/status.mjs --watch --until=finalize --interval=12 --jitter=0.5 "$L2_TX"');
+    console.log("");
+    if (!waitMode) process.exit(2);
+  }
+
+  if (waitMode) {
+    await publicL1.waitToFinalize({ withdrawalHash: wHash, targetChain: l2Chain });
+  }
+
+  const finalizeHash = await walletL1.finalizeWithdrawal({ targetChain: l2Chain, withdrawal });
+
+  console.log("[OK] FINALIZED_TX_SUBMITTED");
+  console.log(`WH=${wHash}`);
+  console.log(`GAME=${provenGame}`);
+  console.log(`FINALIZE_TX=${finalizeHash}`);
+  console.log("");
+  console.log("Check:");
+  console.log(`  cast receipt --rpc-url "${L1_RPC_URL}" ${finalizeHash}`);
+  console.log(`  cast call "${PORTAL}" "finalizedWithdrawals(bytes32)(bool)" "${wHash}" --rpc-url "${L1_RPC_URL}"`);
+  console.log("");
 }
-const w = withdrawals[0]
-console.log('withdrawalHash  :', w.withdrawalHash)
-console.log('withdrawal:', w)
 
-// ---- 2) Already finalized? ----
-const alreadyFinalized = await l1Public.readContract({
-    address: PORTAL,
-    abi: OptimismPortalAbi,
-    functionName: 'finalizedWithdrawals',
-    args: [w.withdrawalHash],
-})
-console.log('finalizedWithdrawals:', alreadyFinalized)
-if (alreadyFinalized) {
-    console.log('Already finalized; nothing to do.')
-    process.exit(0)
-}
-
-// ---- 3) Dry-run the finalize on L1 (safe simulation) ----
-// method1: simulateContract
-let sim
-try {
-    sim = await l1Public.simulateContract({
-        address: PORTAL,
-        abi: OptimismPortalAbi,
-        functionName: 'finalizeWithdrawalTransaction',
-        args: [{
-            nonce: w.nonce,
-            sender: w.sender,
-            target: w.target,
-            value: w.value,
-            gasLimit: w.gasLimit,
-            data: w.data,
-        }],
-        account,
-    })
-    console.log('DRY RUN: finalize would SUCCEED')
-} catch (err) {
-    console.error('DRY RUN: finalize would REVERT')
-    console.error(err?.shortMessage || err?.message || String(err))
-    console.error('Revert data:', err)
-    process.exit(1)
-}
-
-
-
-
-
-// ---- 4) Send (only if you set SEND_FINALIZE=1) ----
-// if (String(SEND_FINALIZE) !== '1') {
-//     console.log('\nSet SEND_FINALIZE=1 to actually send the finalize tx.')
-//     process.exit(0)
-// }
-
-const txHash = await l1Wallet.writeContract(sim.request)
-console.log('finalize tx     :', txHash)
-const rcpt = await l1Public.waitForTransactionReceipt({ hash: txHash })
-console.log('finalize status :', rcpt.status) // 'success' | 'reverted'
-
-
+main().catch((e) => {
+  console.error(e?.stack ?? String(e));
+  process.exit(1);
+});
