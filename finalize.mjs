@@ -48,9 +48,9 @@ async function main() {
 
   if (!arg) {
     console.error("Usage:");
-    console.error("  node scripts/bridge/finalize.mjs path/to/prove_bundle.json");
+    console.error("  node finalize.mjs path/to/prove_bundle.json");
     console.error('  export L2_TX=0x...');
-    console.error('  node scripts/bridge/finalize.mjs "$L2_TX"');
+    console.error('  node finalize.mjs "$L2_TX"');
     console.error("Optional:");
     console.error("  --wait   (blocks until finalizable, not recommended for students)");
     process.exit(1);
@@ -66,6 +66,7 @@ async function main() {
   const DGF = pick(process.env.DISPUTE_GAME_FACTORY_PROXY, process.env.DGF_PROXY);
 
   const pk = pick(process.env.PRIVATE_KEY_ADMIN, process.env.PRIVATE_KEY_L1);
+
   if (!pk) throw new Error("[ERROR] missing PRIVATE_KEY_ADMIN");
   const account = privateKeyToAccount(pk);
 
@@ -127,7 +128,7 @@ async function main() {
   if (provenGame === ZERO_ADDR || provenAt === 0) {
     console.log("STAGE=NOT_PROVEN");
     console.log("WHY=Withdrawal is not proven for this prover yet.");
-    console.log('DO=node scripts/bridge/status.mjs --watch --until=prove --interval=12 --jitter=0.5 "$L2_TX"');
+    console.log('DO=node status.mjs --watch --until=prove --interval=12 --jitter=0.5 "$L2_TX"');
     console.log("");
     process.exit(2);
   }
@@ -143,7 +144,7 @@ async function main() {
     console.log("STAGE=WAIT_RESOLVE");
     console.log("WHY=Dispute game not resolved yet. Finalize is impossible until it resolves.");
     console.log(`DETAIL=GAME=${provenGame}`);
-    console.log(`DO=scripts/bridge/query_challenge_period.sh ${provenGame}`);
+    console.log(`DO=query_challenge_period.sh ${provenGame}`);
     console.log("");
     process.exit(2);
   }
@@ -158,7 +159,7 @@ async function main() {
     console.log("WHY=Portal delays not satisfied yet.");
     console.log(`WAIT=${wait}s`);
     console.log(`DETAIL=remaining=${fmtLeft(wait)} readyAt=${earliest}`);
-    console.log('DO=node scripts/bridge/status.mjs --watch --until=finalize --interval=12 --jitter=0.5 "$L2_TX"');
+    console.log('DO=node status.mjs --watch --until=finalize --interval=12 --jitter=0.5 "$L2_TX"');
     console.log("");
     if (!waitMode) process.exit(2);
   }

@@ -68,9 +68,9 @@ async function main() {
   if (!isGame && !isTx) {
     console.error("Usage:");
     console.error('  export GAME=0x...');
-    console.error('  node scripts/bridge/resolve_game.mjs "$GAME"');
+    console.error('  node resolve_game.mjs "$GAME"');
     console.error('  export L2_TX=0x...');
-    console.error('  node scripts/bridge/resolve_game.mjs "$L2_TX"');
+    console.error('  node resolve_game.mjs "$L2_TX"');
     console.error("Tip: after prove.mjs you can: source state/withdrawals/vars.sh");
     process.exit(1);
   }
@@ -120,7 +120,7 @@ async function main() {
 
     if (GAME === ZERO_ADDR || provenAt === 0) {
       process.stdout.write(emit("NOT_PROVEN", "You have not proven this withdrawal yet.", `WH=${WH}`, 0));
-      process.stdout.write("DO=node scripts/bridge/prove.mjs " + L2_TX + "\n\n");
+      process.stdout.write("DO=node prove.mjs " + L2_TX + "\n\n");
       process.exit(2);
     }
   }

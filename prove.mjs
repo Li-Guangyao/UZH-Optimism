@@ -42,7 +42,7 @@ async function main() {
   if (!/^0x[0-9a-fA-F]{64}$/.test(l2Tx)) {
     console.error("Usage:");
     console.error('  export L2_TX=0x...');
-    console.error('  node scripts/bridge/prove.mjs "$L2_TX"');
+    console.error('  node prove.mjs "$L2_TX"');
     process.exit(1);
   }
 
@@ -102,7 +102,7 @@ async function main() {
     console.log("STAGE=WAIT_FOR_PROPOSER");
     console.log("WHY=Proposer has not posted any games yet.");
     console.log(`DETAIL=need=${wBlock.toString()}`);
-    console.log(`DO=node scripts/bridge/status.mjs --watch --until=prove --interval=12 --jitter=0.5 ${l2Tx}`);
+    console.log(`DO=node status.mjs --watch --until=prove --interval=12 --jitter=0.5 ${l2Tx}`);
     console.log("");
     process.exit(2);
   }
@@ -148,7 +148,7 @@ async function main() {
     console.log("STAGE=WAIT_FOR_PROPOSER");
     console.log("WHY=Proposer has not covered your L2 block yet.");
     console.log(`DETAIL=need=${wBlock.toString()}`);
-    console.log(`DO=node scripts/bridge/status.mjs --watch --until=prove --interval=12 --jitter=0.5 ${l2Tx}`);
+    console.log(`DO=node status.mjs --watch --until=prove --interval=12 --jitter=0.5 ${l2Tx}`);
     console.log("");
     process.exit(2);
   }
@@ -161,7 +161,7 @@ async function main() {
     console.log("STAGE=WAIT_FOR_L1_TICK");
     console.log("WHY=Covering game exists but is too fresh. Wait a moment and retry.");
     console.log(`WAIT=${wait}s`);
-    console.log(`DO=node scripts/bridge/status.mjs --watch --until=prove --interval=12 --jitter=0.5 ${l2Tx}`);
+    console.log(`DO=node status.mjs --watch --until=prove --interval=12 --jitter=0.5 ${l2Tx}`);
     console.log("");
     process.exit(2);
   }
